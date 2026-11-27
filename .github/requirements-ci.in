@@ -1,0 +1,4 @@
+# CI package installers and audit tool. Runtime and test dependencies come from pyproject.toml.
+pip>=26.3
+setuptools>=69
+pip-audit==2.10.1

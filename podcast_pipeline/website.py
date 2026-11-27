@@ -1,15 +1,16 @@
 """No framework required: accessible, sanitized static HTML and podcast RSS."""
 from __future__ import annotations
 
+import re
+import shutil
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import format_datetime
 from html import escape
 from pathlib import Path
-import shutil
-from urllib.parse import urljoin
-import xml.etree.ElementTree as ET
+from urllib.parse import urljoin, urlsplit
 
-from .util import ROOT, read_json, secure_https_url, slug_check
+from .util import MAX_EPISODE_SECONDS, ROOT, read_json, script_hash, secure_https_url, slug_check
 
 
 def h(s) -> str:
@@ -21,6 +22,30 @@ def public_link(url: str) -> str:
         return secure_https_url(url)
     except ValueError:
         return ""
+
+
+def validate_release_audio(ep: dict, *, audio_base_url: str | None = None) -> None:
+    slug = slug_check(ep.get("slug", ""))
+    current = script_hash(ep)
+    if ep.get("approved_script_hash") != current or ep.get("rendered_script_hash") != current:
+        raise ValueError(f"Episode {slug} requires approved and rendered hashes matching the current script")
+
+    digest = ep.get("audio_sha256", "")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError(f"Episode {slug} requires a valid audio digest")
+    key = f"episodes/{slug}/{digest[:20]}.mp3"
+    url = urlsplit(secure_https_url(ep.get("audio_url", "")))
+    if ep.get("storage_key") != key or not url.path.endswith(f"/{key}") or url.query or url.fragment:
+        raise ValueError(f"Episode {slug} requires a public audio URL matching its storage key")
+    if audio_base_url is not None:
+        base = secure_https_url(audio_base_url.rstrip("/"))
+        if ep["audio_url"] != f"{base}/{key}":
+            raise ValueError(f"Episode {slug} audio URL must use the configured public storage base")
+    size = ep.get("audio_bytes")
+    duration = ep.get("duration_seconds")
+    if (type(size) is not int or size <= 0 or type(duration) not in (int, float)
+            or not 0 < duration <= MAX_EPISODE_SECONDS):
+        raise ValueError(f"Episode {slug} requires valid audio size and duration")
 
 
 def base_html(title: str, content: str, relative: str, meta_description: str) -> str:
@@ -155,6 +180,9 @@ def build_site() -> tuple[int,Path]:
             slug = slug_check(ep.get("slug", ""))
             if slug != filepath.parent.name:
                 raise ValueError("Episode slug does not match its directory")
+            validate_release_audio(ep, audio_base_url=config.get("audio_base_url"))
+            if datetime.fromisoformat(ep["published_at"]).utcoffset() is None:
+                raise ValueError(f"Episode {slug} requires a publication timestamp with a timezone")
             episodes.append(ep)
     episodes.sort(key=lambda ep: ep.get("published_at", ""), reverse=True)
     generated_slugs = {ep["slug"] for ep in episodes}

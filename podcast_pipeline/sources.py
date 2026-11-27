@@ -1,18 +1,17 @@
-"""Extract text from local files or public HTTPS pages.
-
-Not intended as a general public URL-fetching service. DNS checks are best effort;
-production multi-tenant deployment should fetch through a hardened proxy.
-"""
+"""Extract text from local files or public HTTPS pages."""
 from __future__ import annotations
 
 import ipaddress
 import re
 import socket
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 import httpx
 from bs4 import BeautifulSoup
+
+from .util import secure_https_url
 
 MAX_BYTES = 2_000_000
 MAX_TEXT_CHARS = 16_000
@@ -32,26 +31,51 @@ def _split_markdown(text: str) -> tuple[str, str]:
     return narrative, "\n\n".join(blocks)[:MAX_ARTIFACT_CHARS]
 
 
-def validate_remote_url(url: str) -> None:
-    parsed = urlsplit(url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
-        raise ValueError("Sources must be public HTTPS URLs without credentials")
-    if parsed.port not in (None, 443):
-        raise ValueError("Only HTTPS port 443 is allowed")
-    addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+def _public_addresses(hostname: str) -> list[str]:
+    addresses = socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
     if not addresses:
         raise ValueError("Source hostname did not resolve")
+    public = []
     for address in addresses:
         ip = ipaddress.ip_address(address[4][0])
-        if not ip.is_global:
+        mapped = getattr(ip, "ipv4_mapped", None)
+        effective = mapped or ip
+        if not effective.is_global or effective.is_multicast or getattr(ip, "scope_id", None):
             raise ValueError("Sources cannot resolve to private or reserved addresses")
+        public.append(str(effective))
+    return list(dict.fromkeys(public))
+
+
+@contextmanager
+def _stream_source(client: httpx.Client, url: str):
+    target = httpx.URL(secure_https_url(url))
+    hostname = target.raw_host.decode("ascii")
+    error = None
+    with ExitStack() as stack:
+        for address in _public_addresses(hostname):
+            # The numeric URL pins the connection. Retain the original HTTP and TLS identity.
+            try:
+                response = stack.enter_context(client.stream(
+                    "GET", target.copy_with(host=address, port=443),
+                    headers={"Host": target.netloc.decode("ascii")},
+                    extensions={"sni_hostname": hostname},
+                ))
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                error = exc
+                continue
+            yield response
+            return
+    raise ValueError(f"Could not connect to source host {hostname}") from error
 
 
 def fetch_url(url: str) -> tuple[str, str, str]:
-    with httpx.Client(timeout=25, follow_redirects=False, trust_env=False, headers={"User-Agent": "SystemDesignOnTheGo/0.1 (+source reader)"}) as client:
+    with httpx.Client(
+        timeout=25, follow_redirects=False, trust_env=False,
+        limits=httpx.Limits(max_keepalive_connections=0),
+        headers={"User-Agent": "SystemDesignOnTheGo/0.1 (+source reader)", "Accept-Encoding": "identity"},
+    ) as client:
         for _ in range(5):
-            validate_remote_url(url)
-            with client.stream("GET", url) as response:
+            with _stream_source(client, url) as response:
                 if response.status_code in (301, 302, 303, 307, 308):
                     location = response.headers.get("location")
                     if not location:
@@ -62,6 +86,8 @@ def fetch_url(url: str) -> tuple[str, str, str]:
                 content_type = response.headers.get("content-type", "").lower()
                 if not any(t in content_type for t in ("text/html", "text/plain", "application/xhtml+xml")):
                     raise ValueError(f"Unsupported source content-type: {content_type}")
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise ValueError("Source must honor the request for an uncompressed response")
                 body = bytearray()
                 for chunk in response.iter_bytes():
                     body.extend(chunk)

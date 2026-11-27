@@ -4,6 +4,7 @@ import base64
 import shutil
 import subprocess
 
+import httpx
 import pytest
 
 from podcast_pipeline import tts
@@ -103,3 +104,16 @@ def test_google_tts_decodes_mp3_response(monkeypatch, tmp_path):
     tts._google_tts_segment("Hello", "en-US-Neural2-F", output)
     assert output.read_bytes() == b"ID3fake-mp3"
     assert calls["kwargs"]["json"]["voice"]["name"] == "en-US-Neural2-F"
+    assert calls["kwargs"]["headers"]["x-goog-api-key"] == "google-key"
+    assert "params" not in calls["kwargs"]
+
+
+def test_google_tts_reports_status_without_provider_details(monkeypatch, tmp_path):
+    def fake_post(url, **kwargs):
+        return httpx.Response(403, text="sensitive provider detail", request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(tts, "env", lambda name: "google-key")
+    monkeypatch.setattr(tts.httpx, "post", fake_post)
+
+    with pytest.raises(RuntimeError, match=r"^Google TTS request failed \(HTTP 403\)$"):
+        tts._google_tts_segment("Hello", "en-US-Neural2-F", tmp_path / "segment.mp3")

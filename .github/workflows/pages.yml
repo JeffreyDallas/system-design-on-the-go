@@ -4,29 +4,55 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      publication_revision:
+        description: Publication commit pushed by the production workflow
+        required: true
+        type: string
 
 permissions: {}
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  queue: max
 
 jobs:
   build:
     name: Build Pages site
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify publication commit
+        if: inputs.publication_revision != ''
+        env:
+          PUBLICATION_REVISION: ${{ inputs.publication_revision }}
+        run: |
+          set -euo pipefail
+          [[ "$PUBLICATION_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$PUBLICATION_REVISION" HEAD
+          go run github.com/zricethezav/gitleaks/v8@v8.24.3 dir --redact=100 --no-banner .
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -e .
-      - run: sd-podcast build-site
+      - name: Install locked dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary :all: -r .github/requirements-ci.txt
+          python -m pip install --no-deps --no-build-isolation -e .
+          python -m pip check
+      - name: Validate the publication and build the site
+        run: |
+          pytest -q
+          pip-audit --skip-editable --progress-spinner off
+          sd-podcast build-site
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 
+import httpx
 import pytest
 
+from podcast_pipeline import sources
 from podcast_pipeline.util import MAX_SCRIPT_WORDS, env_or, script_hash, secure_https_url, slug_check
 from podcast_pipeline.sources import _split_markdown
 from podcast_pipeline.proposals import parse_proposal
@@ -13,15 +15,19 @@ from podcast_pipeline.website import build_site, episode_html, feed_xml, index_h
 
 
 def valid_episode():
-    return {
+    ep = {
         "slug":"rate-limiter", "title":"Rate Limiter <script>alert(1)</script>",
         "description":"Two colleagues discuss constraints.",
         "problem":"Rate limit a distributed API.",
         "created_at":"2026-11-20T12:00:00+00:00", "published_at":"2026-11-20T12:00:00+00:00",
         "turns":[{"speaker":"A" if i%2==0 else "B", "text":"Let's evaluate the design and operational trade-offs carefully."} for i in range(8)],
         "references":[{"id":"S1","title":"Reference <img src=x>","url":"https://example.com/page"}],
-        "audio_url":"https://audio.example.com/episodes/rate-limiter/abc.mp3", "audio_bytes":1234,
+        "audio_url":"https://audio.example.com/episodes/rate-limiter/aaaaaaaaaaaaaaaaaaaa.mp3",
+        "audio_bytes":1234, "duration_seconds":60, "audio_sha256":"a" * 64,
+        "storage_key":"episodes/rate-limiter/aaaaaaaaaaaaaaaaaaaa.mp3",
     }
+    ep["approved_script_hash"] = ep["rendered_script_hash"] = script_hash(ep)
+    return ep
 
 
 def test_slug_rejects_path_traversal():
@@ -88,6 +94,33 @@ def test_source_code_is_retained_as_non_spoken_artifact():
     assert "atomic counter" in narrative
     assert "redis-cli INCR quota" not in narrative
     assert "redis-cli INCR quota" in artifacts
+
+
+def test_source_fetch_connects_to_validated_addresses_and_preserves_host(monkeypatch):
+    records = {"example.com": "1.1.1.1", "www.example.com": "8.8.8.8"}
+    requests = []
+    make_client = httpx.Client
+
+    def resolve(host, port, **kwargs):
+        assert port == 443
+        return [(0, 0, 0, "", (records[host], port))]
+
+    def respond(request):
+        requests.append((request.url.host, request.headers["host"], request.extensions["sni_hostname"]))
+        if len(requests) == 1:
+            return httpx.Response(302, headers={"location": "https://www.example.com/article"})
+        return httpx.Response(200, headers={"content-type": "text/plain"}, text="A public article.")
+
+    monkeypatch.setattr(sources.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(sources.httpx, "Client", lambda **options: make_client(
+        transport=httpx.MockTransport(respond), **options
+    ))
+
+    assert sources.fetch_url("https://example.com/article")[1] == "A public article."
+    assert requests == [
+        ("1.1.1.1", "example.com", "example.com"),
+        ("8.8.8.8", "www.example.com", "www.example.com"),
+    ]
 
 
 def test_script_rejects_shell_snippets():
@@ -245,9 +278,9 @@ def test_index_escapes_html():
 
 def test_build_site_removes_stale_generated_episode(monkeypatch, tmp_path):
     monkeypatch.setattr("podcast_pipeline.website.ROOT", tmp_path)
-    (tmp_path / "episodes" / "current").mkdir(parents=True)
-    (tmp_path / "episodes" / "current" / "episode.json").write_text(
-        json.dumps({**valid_episode(), "slug": "current"}), encoding="utf-8"
+    (tmp_path / "episodes" / "rate-limiter").mkdir(parents=True)
+    (tmp_path / "episodes" / "rate-limiter" / "episode.json").write_text(
+        json.dumps(valid_episode()), encoding="utf-8"
     )
     stale = tmp_path / "docs" / "episodes" / "stale"
     stale.mkdir(parents=True)
@@ -260,7 +293,7 @@ def test_build_site_removes_stale_generated_episode(monkeypatch, tmp_path):
 
     assert count == 1
     assert not stale.exists()
-    assert (tmp_path / "docs" / "episodes" / "current" / "index.html").exists()
+    assert (tmp_path / "docs" / "episodes" / "rate-limiter" / "index.html").exists()
 
 
 def test_build_site_rejects_episode_slug_directory_mismatch(monkeypatch, tmp_path):
@@ -277,3 +310,18 @@ def test_build_site_rejects_episode_slug_directory_mismatch(monkeypatch, tmp_pat
 
     with pytest.raises(ValueError, match="Slug"):
         build_site()
+
+
+def test_build_site_requires_current_approval_before_writing_pages(monkeypatch, tmp_path):
+    monkeypatch.setattr("podcast_pipeline.website.ROOT", tmp_path)
+    episode = valid_episode()
+    episode["turns"][0]["text"] += " A revised transcript."
+    folder = tmp_path / "episodes" / episode["slug"]
+    folder.mkdir(parents=True)
+    folder.joinpath("episode.json").write_text(json.dumps(episode), encoding="utf-8")
+    tmp_path.joinpath("site.json").write_text("{}", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="hashes matching the current script"):
+        build_site()
+
+    assert not tmp_path.joinpath("docs").exists()

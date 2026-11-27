@@ -14,6 +14,10 @@ on:
         required: false
         default: true
         type: boolean
+      body_sha256:
+        description: Proposal body digest printed by the dry run, required for paid manual generation
+        required: false
+        type: string
 
 permissions: {}
 
@@ -23,16 +27,18 @@ concurrency:
 
 jobs:
   draft:
+    name: Generate episode draft
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.label.name == 'episode/accepted' &&
-      github.actor == github.repository_owner)
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.label.name == 'episode/accepted' && github.actor == github.repository_owner))
     runs-on: ubuntu-latest
-    environment: workflow
+    timeout-minutes: 20
+    environment: episode-draft
     permissions:
-      contents: write
-      issues: write
-      pull-requests: write
+      contents: write # Push the generated draft branch.
+      issues: write # Post the generated draft link on the proposal.
+      pull-requests: write # Open the draft pull request.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,16 +46,32 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - run: python -m pip install --upgrade pip && python -m pip install -e .
+      - run: |
+          python -m pip install --require-hashes --only-binary :all: -r .github/requirements-ci.txt
+          python -m pip install --no-deps --no-build-isolation -e .
+          python -m pip check
       - id: read-proposal
         name: Read proposal
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          EXPECTED_BODY_SHA256: ${{ inputs.body_sha256 }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          gh issue view "$ISSUE_NUMBER" --json body,title,author > proposal.json
-          python -m podcast_pipeline.proposals --body-file <(jq -r .body proposal.json) > proposal-fields.json
+          [[ "$ISSUE_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid issue number" >&2; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == issues ]]; then
+            jq -erj '.issue.body | strings' "$GITHUB_EVENT_PATH" > proposal-body.md
+          else
+            gh issue view "$ISSUE_NUMBER" --json body | jq -erj '.body | strings' > proposal-body.md
+          fi
+          body_sha256=$(sha256sum proposal-body.md | cut -d ' ' -f1)
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$DRY_RUN" != true && "$body_sha256" != "$EXPECTED_BODY_SHA256" ]]; then
+            echo "Proposal differs from the reviewed snapshot. Review an updated dry run before generating." >&2
+            exit 1
+          fi
+          python -m podcast_pipeline.proposals --body-file proposal-body.md > proposal-fields.json
+          echo "Proposal body SHA-256: $body_sha256"
           echo "issue_number=$ISSUE_NUMBER" >> "$GITHUB_OUTPUT"
       - name: Dry-run plan
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run

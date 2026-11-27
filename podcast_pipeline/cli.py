@@ -12,7 +12,7 @@ from .sources import MAX_SOURCES, collect_sources
 from .storage import upload_audio
 from .tts import render_audio
 from .util import TRANSCRIPT_FORMAT, episode_dir, read_json, save_json, script_hash, sha256, slug_check, slugify, utcnow
-from .website import build_site
+from .website import build_site, validate_release_audio
 from .writer import generate, infer_episode_context, validate_script
 
 
@@ -74,9 +74,12 @@ def _write_run_report(folder: Path, ep: dict, *, generation=None, tts=None, stag
 
 def _print_run_report(folder: Path) -> None:
     """Print the final usage summary once per top-level command."""
-    report = read_json(folder / "run-report.json")
+    path = folder / "run-report.json"
+    if not path.is_file():
+        return
+    report = read_json(path)
     total = report.get("estimated_total_cost_usd")
-    print(f"Usage report: {folder / 'run-report.json'}")
+    print(f"Usage report: {path}")
     print(f"Estimated AI cost: {'unavailable' if total is None else f'${total:.4f}'}")
 
 
@@ -205,6 +208,7 @@ def publish(folder: Path, ep: dict) -> dict:
     if (not ep.get("audio_url") or ep.get("approved_script_hash") != current_script_hash
             or ep.get("rendered_script_hash") != current_script_hash or not audio_matches_metadata):
         raise ValueError("Published episodes require approved script and uploaded audio matching the current script")
+    validate_release_audio(ep)
     if not ep.get("published_at"):
         ep["published_at"] = utcnow()
         _save(folder, ep)

@@ -2,61 +2,113 @@ name: Produce approved episode
 
 on:
   pull_request:
+    branches: [main]
     types: [closed]
   workflow_dispatch:
     inputs:
       pr_number:
-        description: Merged episode draft PR number
+        description: Approved episode PR merged into main
         required: true
         type: string
       dry_run:
-        description: Validate the production plan without TTS, upload, or commits
+        description: Validate the reviewed episode without TTS, upload, or commits
         required: false
         default: true
         type: boolean
 
 permissions: {}
 
+concurrency:
+  group: episode-production
+  queue: max
+
 jobs:
-  produce:
+  plan:
+    name: Verify episode approval
     if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.merged == true &&
-      contains(github.event.pull_request.labels.*.name, 'episode/production-approved'))
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true &&
+      contains(github.event.pull_request.labels.*.name, 'episode/production-approved')))
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: write
-      pull-requests: read
-    environment: workflow
+      contents: read # Compare the approved merge with the current main checkout.
+      pull-requests: read # Validate approval for a manual retry.
+    outputs:
+      revision: ${{ steps.plan.outputs.revision }}
+      slug: ${{ steps.plan.outputs.slug }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
           fetch-depth: 0
-      - name: Install audio tools
+      - name: Bind approval to the reviewed episode
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          ffmpeg -version
-          ffprobe -version
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid PR number" >&2; exit 1; }
+            merge_sha=$(gh pr view "$PR_NUMBER" --json state,baseRefName,labels,mergeCommit | jq -er '
+              select(.state == "MERGED" and .baseRefName == "main" and
+                     any(.labels[]; .name == "episode/production-approved")) | .mergeCommit.oid')
+          else
+            merge_sha=$(jq -er '.pull_request.merge_commit_sha' "$GITHUB_EVENT_PATH")
+          fi
+          [[ "$merge_sha" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$merge_sha" HEAD
+          changed=$(git diff --name-only "${merge_sha}^1" "$merge_sha" -- episodes)
+          mapfile -t paths < <(sed -n '/^episodes\/[^/]*\/episode\.json$/p' <<< "$changed")
+          [[ "${#paths[@]}" == 1 ]] || { echo "Approval must cover exactly one episode" >&2; exit 1; }
+          path=${paths[0]}
+          slug=${path#episodes/}
+          slug=${slug%/episode.json}
+          [[ "$slug" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && "${#slug}" -le 70 ]]
+          [[ -f "$path" && ! -L "$path" ]]
+          # Ignore fields written by the renderer and uploader so an unchanged release can be retried.
+          editorial='del(.approved_script_hash, .rendered_script_hash, .audio_sha256,
+                         .audio_url, .audio_bytes, .duration_seconds, .storage_key, .published_at)'
+          reviewed=$(git show "$merge_sha:$path" | jq -eS "$editorial")
+          current=$(jq -eS "$editorial" "$path")
+          [[ "$reviewed" == "$current" ]] || { echo "Episode changed since approval. Review and merge the current version." >&2; exit 1; }
+          [[ "$(jq -er .slug "$path")" == "$slug" ]]
+          printf 'revision=%s\nslug=%s\n' "$(git rev-parse HEAD)" "$slug" >> "$GITHUB_OUTPUT"
+          printf 'Verified episode %s against approved merge %s.\n' "$slug" "$merge_sha"
+
+  produce:
+    name: Render and upload the approved episode
+    needs: plan
+    if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: episode-production
+    permissions:
+      contents: write # Push publication metadata and generated pages to main.
+    outputs:
+      revision: ${{ steps.commit.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.revision }}
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - run: python -m pip install --upgrade pip && python -m pip install -e .
-      - name: Dry-run plan
-        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+      - name: Install locked dependencies and audio tools
         run: |
           set -euo pipefail
-          echo "Dry run: main is checked out and production prerequisites can be inspected."
-          find episodes -mindepth 2 -maxdepth 2 -name episode.json -print | sort
-          echo "Would render approved audio, upload it to R2, rebuild Pages/RSS, and commit metadata."
-      - name: Render, upload, and publish
-        if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
+          python -m pip install --require-hashes --only-binary :all: -r .github/requirements-ci.txt
+          python -m pip install --no-deps --no-build-isolation -e .
+          python -m pip check
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+      - name: Render and upload
         env:
-          GH_TOKEN: ${{ github.token }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          SCRIPT_MODEL: ${{ vars.SCRIPT_MODEL }}
+          EPISODE_SLUG: ${{ needs.plan.outputs.slug }}
           TTS_PROVIDER: ${{ vars.TTS_PROVIDER }}
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
           ELEVENLABS_VOICE_A: ${{ secrets.ELEVENLABS_VOICE_A }}
@@ -71,33 +123,58 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL }}
-          PR_NUMBER: ${{ inputs.pr_number }}
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
           set -euo pipefail
           for required in R2_ACCOUNT_ID R2_BUCKET R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_PUBLIC_BASE_URL; do
             [[ -n "${!required:-}" ]] || { echo "Missing production setting: $required" >&2; exit 1; }
           done
-          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-            [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "Invalid PR number: $PR_NUMBER" >&2; exit 1; }
-            merge_sha=$(gh pr view "$PR_NUMBER" --json mergeCommit -q .mergeCommit.oid)
-          else
-            merge_sha="$MERGE_SHA"
-          fi
-          [[ "$merge_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid merge commit: $merge_sha" >&2; exit 1; }
-          mapfile -t slugs < <(git diff --name-only "${merge_sha}^1" "$merge_sha" \
-            | sed -n 's#^episodes/\([^/]*\)/episode\.json$#\1#p' | sort -u)
-          test "${#slugs[@]}" -eq 1
-          sd-podcast run --slug "${slugs[0]}" --approve
+          site_audio_base=$(jq -er '.audio_base_url | strings' site.json)
+          [[ "${R2_PUBLIC_BASE_URL%/}" == "${site_audio_base%/}" ]] || {
+            echo "R2_PUBLIC_BASE_URL must match the audio base in site.json" >&2; exit 1;
+          }
+          sd-podcast run --slug "$EPISODE_SLUG" --approve
       - name: Commit publication metadata and site
-        if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
+        id: commit
         env:
-          GH_TOKEN: ${{ github.token }}
+          EPISODE_SLUG: ${{ needs.plan.outputs.slug }}
         run: |
           set -euo pipefail
           git config user.name github-actions[bot]
           git config user.email 41898282+github-actions[bot]@users.noreply.github.com
-          git add episodes docs
-          git diff --cached --quiet || git commit -m "Publish approved episode"
+          git add -- "episodes/$EPISODE_SLUG/episode.json" docs/episodes docs/index.html docs/feed.xml
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish approved episode"
+            go run github.com/zricethezav/gitleaks/v8@v8.24.3 git --redact=100 --no-banner --log-opts=-1 .
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Push the verified publication commit
+        if: steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           gh auth setup-git
-          git push
+          git push origin HEAD:refs/heads/main
+
+  codeql:
+    name: Analyze the publication commit
+    needs: produce
+    # This resolves at the caller's commit and keeps actionlint's interface checks.
+    uses: ./.github/workflows/codeql.yml # zizmor: ignore[self-repository]
+    with:
+      publication_revision: ${{ needs.produce.outputs.revision }}
+    permissions:
+      actions: read # Required for CodeQL to access workflow metadata.
+      contents: read # Check out the publication commit.
+
+  deploy:
+    name: Validate and deploy the publication to Pages
+    needs: [produce, codeql]
+    # This resolves at the caller's commit and keeps actionlint's interface checks.
+    uses: ./.github/workflows/pages.yml # zizmor: ignore[self-repository]
+    with:
+      publication_revision: ${{ needs.produce.outputs.revision }}
+    permissions:
+      contents: read # Build the committed publication.
+      pages: write # Deploy the verified Pages artifact.
+      id-token: write # Authenticate the Pages deployment.

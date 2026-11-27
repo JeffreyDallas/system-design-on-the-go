@@ -28,12 +28,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - name: Install project and pip-audit
+      - name: Install locked dependencies
         run: |
           set -euo pipefail
-          python -m pip install --upgrade pip
-          python -m pip install -e .
-          python -m pip install 'pip-audit==2.10.1'
+          python -m pip install --require-hashes --only-binary :all: -r .github/requirements-ci.txt
+          python -m pip install --no-deps --no-build-isolation -e .
+          python -m pip check
       - name: Audit installed dependencies
         run: pip-audit --skip-editable --progress-spinner off
 

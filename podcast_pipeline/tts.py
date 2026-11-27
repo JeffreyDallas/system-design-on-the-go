@@ -89,7 +89,7 @@ def _google_tts_segment(text: str, voice_id: str, output: Path) -> None:
     def request():
         response = httpx.post(
             "https://texttospeech.googleapis.com/v1/text:synthesize",
-            params={"key": key},
+            headers={"x-goog-api-key": key},
             json={
                 "input": {"text": text},
                 "voice": {"languageCode": language_code, "name": voice_id},
@@ -102,7 +102,12 @@ def _google_tts_segment(text: str, voice_id: str, output: Path) -> None:
             return base64.b64decode(response.json()["audioContent"], validate=True)
         except (KeyError, TypeError, ValueError) as exc:
             raise RuntimeError("Google TTS returned an invalid audio response") from exc
-    audio = retry_call(request, label="Google TTS request", retry_if=_retryable_http_error)
+    try:
+        audio = retry_call(request, label="Google TTS request", retry_if=_retryable_http_error)
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(f"Google TTS request failed (HTTP {exc.response.status_code})") from None
+    except httpx.TransportError as exc:
+        raise RuntimeError(f"Google TTS transport failed ({type(exc).__name__})") from None
     if not audio.startswith((b"ID3", b"\xff\xfb", b"\xff\xf3", b"\xff\xf2")):
         raise ValueError("Google TTS returned unrecognized audio bytes")
     output.parent.mkdir(parents=True, exist_ok=True)

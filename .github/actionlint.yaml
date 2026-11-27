@@ -1,0 +1,6 @@
+paths:
+  '.github/workflows/{pages,produce-approved-episode}.yml':
+    ignore:
+      # GitHub supports this key. Remove the exception when actionlint recognizes it.
+      # https://github.com/rhysd/actionlint/issues/657
+      - '^unexpected key "queue" for "concurrency" section\.'

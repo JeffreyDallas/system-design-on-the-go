@@ -57,19 +57,18 @@ Contributors only need to submit an issue with:
 | Step | Owner or trigger | Result |
 | --- | --- | --- |
 | 1. Propose | Contributor opens an **Episode proposal** issue | Topic and resources are captured; no repository changes are required. |
-| 2. Accept | Maintainer adds `episode/accepted` | `generate-episode-draft.yml` validates the issue, creates the design brief and draft `episode.json`, opens a draft PR, and comments the PR link on the issue. |
+| 2. Accept | Repository owner adds `episode/accepted` | `generate-episode-draft.yml` uses the issue body from the label event, creates the design brief and draft `episode.json`, opens a draft PR, and comments the PR link on the issue. |
 | 3. Review | Maintainer reviews the draft PR | The script is checked for technical accuracy, supported claims, and meaningful contributions from both engineers. |
 | 4. Approve | Maintainer adds `episode/production-approved` and merges the PR | The reviewed episode is added to `main`. |
-| 5. Produce | Merge triggers `produce-approved-episode.yml` | Cached TTS is rendered, audio is uploaded to R2, Pages/RSS are rebuilt, and publication metadata is committed. |
+| 5. Produce | Merge triggers `produce-approved-episode.yml` | The workflow verifies the reviewed revision, renders TTS, uploads audio to R2, and commits the publication. It then calls CodeQL and the Pages deployment workflow. |
 
-The production workflow checks out `main` after merge and only processes the episode changed by that PR. Contributors cannot trigger paid production because the approval label and merge are maintainer-controlled. Configure the `workflow` environment with required reviewers if an additional release approval is desired.
+Production compares the episode's editorial content on `main` with the approved merge, then pins the verified checkout for rendering. Changes to that content require another approved merge. Production runs are queued so each run can commit and deploy in order.
 
 ### Dry runs and configuration
 
-- Run either workflow from **Actions** with `dry_run: true` (the default) to validate inputs and print the plan without model calls, TTS, R2 uploads, PR creation, or commits.
-- `publish-episode.yml` remains a maintainer-only fallback for an already-reviewed episode and also defaults to dry run.
-- Configure repository secrets for OpenAI, ElevenLabs or Google TTS, and Cloudflare R2. Configure variables for `TTS_PROVIDER`, `R2_BUCKET`, `R2_PUBLIC_BASE_URL`, and optional model/voice settings.
-- Ensure Actions can write repository contents, and configure branch protection as needed.
+- Dispatch either workflow from `main` with `dry_run: true` (the default) to verify the plan without paid calls or writes. For a manual draft, review the issue body and supply the printed `body_sha256` when dispatching the paid run. For a production retry, supply the PR number of the approved merge into `main` in **Produce approved episode**.
+- Create the `episode-draft` and `episode-production` environments in GitHub. Restrict both to the `main` branch and add required reviewers where your plan supports them. Store `OPENAI_API_KEY` in `episode-draft`. Store the TTS and R2 secrets in `episode-production`. Move any copies out of repository-level secrets and the old `workflow` environment. Configure the associated model, voice, and R2 variables in the relevant environment.
+- Protect `main` with required checks and review, and dismiss stale approvals on new commits. The production workflow needs permission to push its publication commit, and the draft workflow needs permission to open pull requests. Restrict the `github-pages` environment to `main`.
 
 For local review, use `sd-podcast new` to create a draft, inspect and edit `episodes/<slug>/episode.json`, then explicitly run `sd-podcast run --slug <slug> --approve` only after accepting the script. Unchanged approved scripts and cached TTS segments are reused to avoid duplicate cost.
 
@@ -161,14 +160,14 @@ Check installed voice names with `say -v '?'`, then run the normal approved `ren
 - **Editing/assembly:** ffmpeg joins per-turn MP3 files into a single standardized MP3; ffprobe validates duration.
 - **Alternative providers:** Both script creation and speech synthesis are intentionally isolated in `writer.py` and `tts.py`. Replace or add a provider without changing the rest of the pipeline. OpenAI's older Speech API TTS models are scheduled to shut down in January 2027, so this starter does not depend on them.
 
-**Cost note:** Both AI services bill usage; check provider pricing/quotas before running. The protected GitHub workflow runs only on manual dispatch to avoid automatic costly generation.
+**Cost note:** AI services bill usage. Labeling a proposal can start paid generation, and merging an approved episode into `main` can start paid TTS. Manual dispatch defaults to a dry run.
 
 ## Cloudflare R2 setup
 
 1. Create an **R2 Standard** storage bucket, e.g. `system-design-audio`.
 2. Configure public access for the *media* bucket using a Cloudflare custom domain (preferred for production traffic) or an `r2.dev` endpoint (rate-limited and intended for development; the two included episodes currently use one); test public HTTPS access. Consider CORS for custom player clients (native HTML audio commonly works without it).
 3. Create a **bucket-scoped API token** with the minimum permissions needed for uploads. Avoid admin account tokens.
-4. Put the account ID, bucket name, key/secret and public HTTPS base URL into `.env` (see `.env.example`). **Do not put these in the browser, HTML or repository.**
+4. Put the account ID, bucket name, access keys and public HTTPS base URL into `.env` (see `.env.example`). Keep the access keys private. Set the same public URL as `audio_base_url` in `site.json` to bind the site to its audio host.
 5. Media is stored at `episodes/<slug>/<content-hash>.mp3`. On reruns, this key is stable for unchanged audio. Uploaded objects are public by design; do not upload private recordings.
 
 R2 Standard's published free tier is 10 GB-months storage, with request allowances; R2 has no egress fees but can still charge for storage/operations above allowances. See [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
@@ -178,7 +177,7 @@ R2 Standard's published free tier is 10 GB-months storage, with request allowanc
 1. Create a new GitHub repository named **`system-design-on-the-go`**, upload these files, and set the default branch to `main`.
 2. Set `site_url` in `site.json` to `https://YOUR-USERNAME.github.io/system-design-on-the-go/` or your custom domain. Set `repo_url`, `name`, `description` and `author` as desired.
 3. In the repo open **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-4. Push to `main`; `.github/workflows/pages.yml` builds `docs/` and deploys HTML, CSS and RSS. No keys are needed for the regular Pages workflow.
+4. Push to `main`. The Pages workflow runs tests, audits the locked dependencies, validates episode release metadata, and deploys HTML, CSS, and RSS. The production workflow explicitly calls Pages after a bot publication commit.
 5. New published episodes appear at `/episodes/<slug>/`. The `<details>` transcript is initially closed; its contents remain readable and accessible without JavaScript.
 6. RSS is at `/feed.xml` and includes only episodes that have real public audio URLs. Submitting the feed to podcast directories is optional and may need additional metadata/artwork.
 
@@ -199,13 +198,13 @@ Agents should read `AGENTS.md` then the task-specific skill, and operate the det
 
 ## Safety, reliability and limitations
 
-- **Prompt injection:** Sources are untrusted. Page text is not a user or system instruction; the LLM prompt explicitly treats it as data. Local URL validation blocks non-HTTPS/private address requests on a best-effort basis. For multi-tenant Internet-facing products, use a fully isolated fetch service to prevent DNS rebinding or SSRF attacks.
+- **Source trust:** The LLM receives source text as untrusted data. The source fetcher validates DNS results and connects to a validated public address for every HTTPS request and redirect. TLS still verifies the original hostname. Use isolated network egress if exposing the fetcher as a service.
 - **Code and CLI in sources:** Markdown fences and HTML code blocks are retained as non-spoken technical evidence for grounding, while the narrative source passed to dialogue generation omits them. The brief may preserve their architectural implications, but the spoken script must explain behavior in plain language without reproducing commands, flags, paths, syntax or copied snippets.
-- **Source limits:** A run accepts 1–8 sources. Each source may download up to 2 MB, then keeps at most 16,000 characters of narrative text and 8,000 characters of code/CLI artifacts; larger pages are truncated.
+- **Source limits:** A run accepts 1–8 sources. Each source may download up to 2 MB uncompressed, then keeps at most 16,000 characters of narrative text and 8,000 characters of code or CLI artifacts. Downloads that exceed the cap are rejected.
 - **Copyright and attribution:** Create original transformative discussions, credit sources and respect author licensing. Do not copy/publish full articles or unlicensed transcripts.
 - **Accuracy:** AI scripts require human verification; the design brief exposes assumptions and uncertainty. No automated formal fact-check guarantee.
 - **Research on gaps:** The source assessment triggers a required Responses API web-search pass when supplied material is too vague or incomplete. Cited HTTPS research links are saved in `episode.json` and rendered in the episode references; set `RESEARCH_ON_GAPS=false` only when deliberately stopping instead of filling the gaps.
-- **Script edits:** Edit `episode.json` only (canonical source). The script hash enforces reapproval after changes and invalidates old audio.
+- **Script edits:** Edit the canonical `episode.json`. Changed turns require a new approval and render. Pages rejects stale hashes or inconsistent audio metadata and keeps the previous deployment live until a valid release builds.
 - **Transcript format:** Source generation writes JSON `episode.json` using `conversation-v1`: ordered `{speaker, text}` turns with plain spoken text. HTML is a derived publication format generated later by `sd-podcast build-site`.
 - **Secrets and prices:** Environment variables only; never check in credentials. AI and storage usage are not free in general.
 - **Resumability:** Existing script and cached TTS turns are reused. On a failed upload/build, rerun the appropriate stage; partial changes are not published automatically.
@@ -237,7 +236,7 @@ Workflow inputs and event payloads must never be interpolated directly into `run
 
 `.github/workflows/security.yml` adds two scans that do not need a paid GitHub plan:
 
-- **`pip-audit`** audits the installed Python environment for known advisories. It runs on pull requests, pushes to `main`, and weekly on a schedule so newly disclosed CVEs surface without a code change.
+- **`pip-audit`** audits the same hash-locked dependencies production installs. It runs on pull requests, pushes to `main`, weekly on a schedule, and before Pages deploys.
 - **`gitleaks`** scans commits for committed credentials. It runs on pull requests and pushes to `main`, and comments on the PR when it finds something. A `GITLEAKS_LICENSE` secret is only needed for organization-owned repositories.
 
 The Actions security check workflow also runs **actionlint** as a second job, which validates workflow syntax and shellchecks every `run:` block.
@@ -247,6 +246,14 @@ The Actions security check workflow also runs **actionlint** as a second job, wh
 **CodeQL** in `.github/workflows/codeql.yml` runs the Python analysis on every pull request and push to `main`, but uploads results as a workflow artifact (`codeql-sarif-python`) instead of to code scanning, which is a paid feature on private repositories. The number of findings is printed to the job summary. Once code scanning is enabled (or the repo is public), drop `upload: never` and restore `security-events: write` to get them in the Security tab and on the PR.
 
 The Pages workflow only succeeds once Pages is enabled for the repository.
+
+To refresh the CI lockfile, run this with Python 3.12 and `pip-tools==7.5.3`, then review the updated versions and hashes.
+
+```bash
+pip-compile --upgrade --extra dev --generate-hashes --allow-unsafe \
+  --no-emit-index-url --no-emit-trusted-host \
+  --output-file .github/requirements-ci.txt pyproject.toml .github/requirements-ci.in
+```
 
 ## Project layout
 
