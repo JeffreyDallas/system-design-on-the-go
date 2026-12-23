@@ -23,6 +23,8 @@ def test_review_checkpoint_and_resume(monkeypatch, tmp_path):
     folder, ep, created = cli.create_episode(slug, 'A meaningful cache design problem', ['example.md'])
     assert created
     assert ep['transcript_format'] == 'conversation-v1'
+    assert (folder / 'performance.json').is_file()
+    assert ep['approved_performance_hash'] == ''
     assert not ep['approved_script_hash']
     assert calls['n'] == 1
     _, _, created_again = cli.create_episode(slug, 'A changed prompt', ['example2.md'])
@@ -30,6 +32,7 @@ def test_review_checkpoint_and_resume(monkeypatch, tmp_path):
     assert calls['n'] == 1
     ep = cli.approve(folder, ep)
     assert ep['approved_script_hash'] == script_hash(ep)
+    assert ep['approved_performance_hash']
     ep['turns'][0]['text'] += ' And revise the design.'
     with pytest.raises(ValueError, match='not approved'):
         cli.render(folder, ep)

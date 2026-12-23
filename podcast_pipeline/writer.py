@@ -54,7 +54,12 @@ technical ideas; neither role merely asks questions. Audio-friendly: spell acron
 when first used, avoid lists, tables, raw code, shell commands, flags, copied snippets,
 or line-by-line implementation instructions, and make transitions clear. If a source
 contains code or CLI examples, describe the behavior or design implication in plain
-language, but never read or reproduce the command, syntax, path, or snippet. Use
+language, but never read or reproduce the command, syntax, path, or snippet. Make the
+conversation sound human without turning it into a performance script: use varied turn
+lengths, occasional natural openings such as "I think" or "right, but", brief self-
+corrections when a design assumption changes, and a small number of purposeful pauses
+created by punctuation. Never add filler to every turn, stage directions, bracketed
+sound effects, or words that only describe how a line should be spoken. Use
 ONLY the provided sources and sound engineering reasoning; label estimates as estimates.
 Do not invent numeric requirements, service-level targets, vendor guarantees, standards,
 product claims, or implementation details that are absent from the brief or sources. If
@@ -97,7 +102,7 @@ def _call_json(system_prompt: str, user_prompt: str, *, web_search: bool = False
                max_output_tokens: int = 6500):
     client = OpenAI(api_key=env("OPENAI_API_KEY"), timeout=120, max_retries=2)
     model = env_or("RESEARCH_MODEL" if web_search else "SCRIPT_MODEL",
-                   "gpt-5.4-mini" if web_search else "gpt-4.1-mini")
+                   "gpt-5.4-mini" if web_search else "gpt-6-luna")
     for attempt in range(2):
         kwargs = {
             "model": model,

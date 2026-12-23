@@ -19,4 +19,6 @@ Review `episodes/<slug>/design-brief.json` and `episode.json`. Confirm that assu
 
 The spoken transcript must be self-contained. Do not mention the original article, source, author, blog, URL, reference IDs, research process, or phrases such as “the source says.” Put attribution and links in episode metadata and references only. A speaker may still use ordinary engineering meanings such as “source of truth” when that is part of the design, but must not frame the discussion as commentary on the supplied material.
 
+Generate natural conversational intent in the spoken text—varied turn lengths, occasional self-correction, and sparse discourse markers—but do not add bracketed stage directions or sound effects. Delivery timing belongs in the separate `performance.json` file, not in the public transcript.
+
 If the source assessment identifies missing context, steps, or authoritative evidence, the agent must research before generating the dialogue. Prefer primary documentation, standards, and papers. Save only cited HTTPS research links under `episode.json` references so the page can show them later; never invent a citation or silently fill a gap with speculation.

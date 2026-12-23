@@ -133,7 +133,7 @@ Each generation/render/upload/publish step writes a local, git-ignored `episodes
 
 ## AI services and audio choices
 
-- **Dialogue:** OpenAI Responses API, `SCRIPT_MODEL` configurable (`gpt-4.1-mini` example default). Two-pass generation: design brief then conversation; all source content is untrusted input.
+- **Dialogue:** OpenAI Responses API, `SCRIPT_MODEL` configurable (`gpt-6-luna` example default). Two-pass generation: design brief then conversation; all source content is untrusted input.
 - **Audio:** ElevenLabs Text-to-Speech REST API, distinct `ELEVENLABS_VOICE_A` and `ELEVENLABS_VOICE_B`, default `eleven_multilingual_v2` for stable, long-form voice consistency. Select voices from the official library and specify voice IDs in `.env`.
 - **Free local audio testing:** Set `TTS_PROVIDER=local` on macOS to use built-in `say` voices (`LOCAL_VOICE_A` and `LOCAL_VOICE_B`) and ffmpeg, with no ElevenLabs API calls. This is useful for validating the pipeline; use ElevenLabs for production voice quality.
 - **Google Cloud audio:** Set `TTS_PROVIDER=google`, provide `GOOGLE_CLOUD_AUDIO_API_KEY`, and configure distinct `GOOGLE_VOICE_A` and `GOOGLE_VOICE_B` voice names. The pipeline synthesizes each turn with the selected speaker voice and joins the resulting MP3 segments.
@@ -206,6 +206,7 @@ Agents should read `AGENTS.md` then the task-specific skill, and operate the det
 - **Research on gaps:** The source assessment triggers a required Responses API web-search pass when supplied material is too vague or incomplete. Cited HTTPS research links are saved in `episode.json` and rendered in the episode references; set `RESEARCH_ON_GAPS=false` only when deliberately stopping instead of filling the gaps.
 - **Script edits:** Edit the canonical `episode.json`. Changed turns require a new approval and render. Pages rejects stale hashes or inconsistent audio metadata and keeps the previous deployment live until a valid release builds.
 - **Transcript format:** Source generation writes JSON `episode.json` using `conversation-v1`: ordered `{speaker, text}` turns with plain spoken text. HTML is a derived publication format generated later by `sd-podcast build-site`.
+- **Conversation delivery:** Natural conversational wording is generated in `episode.json`; sparse pause and delivery cues are stored separately in `performance.json` and consumed only by the TTS renderer. The public transcript never exposes provider-specific markup or stage directions.
 - **Secrets and prices:** Environment variables only; never check in credentials. AI and storage usage are not free in general.
 - **Resumability:** Existing script and cached TTS turns are reused. On a failed upload/build, rerun the appropriate stage; partial changes are not published automatically.
 - **Media QA:** ffprobe validates file duration and rejects episodes longer than 20 minutes, but humans should listen to spot pronunciation and pacing issues. Single mixed MP3 currently lacks chapter timings and music.

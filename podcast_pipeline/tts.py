@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from .costs import estimate_tts_cost
+from .performance import build_performance_plan, validate_performance
 from .util import MAX_EPISODE_SECONDS, ROOT, env, env_or, retry_call, sha256
 
 
@@ -132,9 +133,25 @@ def _provider_settings() -> tuple[str, str, str, object, str]:
     raise ValueError("TTS_PROVIDER must be 'elevenlabs', 'google', or 'local'")
 
 
-def render_audio(episode: dict, folder: Path) -> tuple[Path, float]:
+def _silence_segment(milliseconds: int, output: Path) -> None:
+    if milliseconds <= 0:
+        return
+    output.parent.mkdir(parents=True, exist_ok=True)
+    part = output.with_suffix(".part")
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono",
+         "-t", f"{milliseconds / 1000:.3f}", "-codec:a", "libmp3lame",
+         "-b:a", "128k", "-f", "mp3", str(part)],
+        check=True, capture_output=True, text=True, timeout=120,
+    )
+    part.replace(output)
+
+
+def render_audio(episode: dict, folder: Path, performance: dict | None = None) -> tuple[Path, float]:
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("ffmpeg and ffprobe must be installed and on PATH")
+    performance = validate_performance(performance or build_performance_plan(episode), episode)
     provider, a, b, synth, model = _provider_settings()
     if a == b:
         raise ValueError("Choose distinct voice IDs for speaker A and B")
@@ -144,7 +161,7 @@ def render_audio(episode: dict, folder: Path) -> tuple[Path, float]:
     cache.mkdir(parents=True, exist_ok=True)
     files = []
     synthesized_characters = 0
-    for index, turn in enumerate(episode["turns"]):
+    for index, (turn, cue) in enumerate(zip(episode["turns"], performance["turns"])):
         voice = voice_map[turn["speaker"]]
         if len(turn["text"]) > 3500:
             raise ValueError(f"Turn {index} too long; split the script before rendering")
@@ -153,7 +170,19 @@ def render_audio(episode: dict, folder: Path) -> tuple[Path, float]:
         if not path.exists() or path.stat().st_size < 1000:
             synth(turn["text"], voice, path)
             synthesized_characters += len(turn["text"])
+        pause_before = cue["pause_before_ms"]
+        if pause_before:
+            silence = cache / f"silence-{pause_before}.mp3"
+            if not silence.exists() or silence.stat().st_size < 1000:
+                _silence_segment(pause_before, silence)
+            files.append(silence)
         files.append(path)
+        pause_after = cue["pause_after_ms"]
+        if pause_after:
+            silence = cache / f"silence-{pause_after}.mp3"
+            if not silence.exists() or silence.stat().st_size < 1000:
+                _silence_segment(pause_after, silence)
+            files.append(silence)
     render_audio.last_usage = {
         "provider": provider,
         "model": model,

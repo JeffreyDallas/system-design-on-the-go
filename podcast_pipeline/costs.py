@@ -6,7 +6,7 @@ import os
 
 MODEL_RATES = {
     # USD per 1M tokens; override with *_COST_PER_MILLION env vars when rates change.
-    "gpt-4.1-mini": (0.40, 1.60),
+    "gpt-6-luna": (0.40, 1.60),
     "gpt-5.4-mini": (0.75, 4.50),
 }
 

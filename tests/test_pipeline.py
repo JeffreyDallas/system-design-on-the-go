@@ -71,9 +71,9 @@ def test_episode_proposal_parser_rejects_missing_or_unsafe_resources():
 
 def test_env_or_ignores_empty_values(monkeypatch):
     monkeypatch.setenv("SCRIPT_MODEL", "")
-    assert env_or("SCRIPT_MODEL", "gpt-4.1-mini") == "gpt-4.1-mini"
+    assert env_or("SCRIPT_MODEL", "gpt-6-luna") == "gpt-6-luna"
     monkeypatch.setenv("SCRIPT_MODEL", "  gpt-5.4-mini  ")
-    assert env_or("SCRIPT_MODEL", "gpt-4.1-mini") == "gpt-5.4-mini"
+    assert env_or("SCRIPT_MODEL", "gpt-6-luna") == "gpt-5.4-mini"
 
 
 def test_script_validation_and_hash_change():

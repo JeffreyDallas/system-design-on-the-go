@@ -14,6 +14,7 @@ from .tts import render_audio
 from .util import TRANSCRIPT_FORMAT, episode_dir, read_json, save_json, script_hash, sha256, slug_check, slugify, utcnow
 from .website import build_site, validate_release_audio
 from .writer import generate, infer_episode_context, validate_script
+from .performance import build_performance_plan, performance_hash, validate_performance
 
 
 @contextmanager
@@ -99,6 +100,19 @@ def _save(folder: Path, ep: dict) -> None:
     save_json(folder / "episode.json", ep)
 
 
+def _performance_path(folder: Path) -> Path:
+    return folder / "performance.json"
+
+
+def _load_performance(folder: Path, ep: dict) -> dict:
+    path = _performance_path(folder)
+    if not path.exists():
+        plan = build_performance_plan(ep)
+        save_json(path, plan)
+        return plan
+    return validate_performance(read_json(path), ep)
+
+
 def create_episode(slug: str | None, problem: str | None, sources: list[str] | None) -> tuple[Path, dict, bool]:
     if slug:
         slug_check(slug)
@@ -140,10 +154,14 @@ def create_episode(slug: str | None, problem: str | None, sources: list[str] | N
                        + research_refs),
         "turns": draft["turns"],
         "approved_script_hash": "",
+        "approved_performance_hash": "",
         "rendered_script_hash": "",
+        "rendered_performance_hash": "",
         "audio_url": "",
     }
     _save(folder, ep)
+    performance = build_performance_plan(ep)
+    save_json(_performance_path(folder), performance)
     _write_run_report(folder, ep, generation=context_usage + getattr(generate, "last_usage", []), stage="new")
     print(f"Script created: {folder / 'episode.json'}")
     print(f"Design brief: {folder / 'design-brief.json'}")
@@ -152,22 +170,29 @@ def create_episode(slug: str | None, problem: str | None, sources: list[str] | N
 
 def approve(folder: Path, ep: dict) -> dict:
     ep["approved_script_hash"] = script_hash(ep)
+    ep["approved_performance_hash"] = performance_hash(_load_performance(folder, ep))
     _save(folder, ep)
     return ep
 
 
 def render(folder: Path, ep: dict) -> dict:
     current = script_hash(ep)
-    if ep.get("approved_script_hash") != current:
-        raise ValueError("Script is not approved or changed after approval; rerun 'run --approve'")
+    performance = _load_performance(folder, ep)
+    current_performance = performance_hash(performance)
+    if (ep.get("approved_script_hash") != current
+            or ep.get("approved_performance_hash") != current_performance):
+        raise ValueError("Script or performance plan is not approved or changed after approval; rerun 'run --approve'")
     audio_file = folder / "episode.mp3"
-    if ep.get("rendered_script_hash") == current and audio_file.is_file():
+    if (ep.get("rendered_script_hash") == current
+            and ep.get("rendered_performance_hash") == current_performance
+            and audio_file.is_file()):
         print("Audio unchanged; using cached episode.mp3")
         return ep
     print("Generating two-voice audio; each completed segment is cached ...")
     with progress("Rendering two-voice audio"):
-        path, seconds = render_audio(ep, folder)
+        path, seconds = render_audio(ep, folder, performance)
     ep["rendered_script_hash"] = current
+    ep["rendered_performance_hash"] = current_performance
     ep["audio_sha256"] = sha256(path.read_bytes())
     ep["duration_seconds"] = round(seconds, 2)
     ep["audio_bytes"] = path.stat().st_size
@@ -182,7 +207,10 @@ def render(folder: Path, ep: dict) -> dict:
 def upload(folder: Path, ep: dict) -> dict:
     slug_check(ep.get("slug", ""))
     path = folder / "episode.mp3"
-    if not path.is_file() or ep.get("rendered_script_hash") != script_hash(ep):
+    performance = _load_performance(folder, ep)
+    if (not path.is_file()
+            or ep.get("rendered_script_hash") != script_hash(ep)
+            or ep.get("rendered_performance_hash") != performance_hash(performance)):
         raise ValueError("Render the current approved script before uploading")
     digest = sha256(path.read_bytes())
     if ep.get("audio_url") and digest == ep.get("audio_sha256"):
@@ -200,13 +228,17 @@ def upload(folder: Path, ep: dict) -> dict:
 def publish(folder: Path, ep: dict) -> dict:
     audio_file = folder / "episode.mp3"
     current_script_hash = script_hash(ep)
+    current_performance_hash = performance_hash(_load_performance(folder, ep))
     audio_matches_metadata = (
         audio_file.is_file()
         and bool(ep.get("audio_sha256"))
         and sha256(audio_file.read_bytes()) == ep.get("audio_sha256")
     )
     if (not ep.get("audio_url") or ep.get("approved_script_hash") != current_script_hash
-            or ep.get("rendered_script_hash") != current_script_hash or not audio_matches_metadata):
+            or ep.get("rendered_script_hash") != current_script_hash
+            or ep.get("approved_performance_hash") != current_performance_hash
+            or ep.get("rendered_performance_hash") != current_performance_hash
+            or not audio_matches_metadata):
         raise ValueError("Published episodes require approved script and uploaded audio matching the current script")
     validate_release_audio(ep)
     if not ep.get("published_at"):
@@ -257,9 +289,12 @@ def interactive_run(*, approve: bool = False) -> None:
     if not created:
         print("Existing episode found; resuming its current state.")
     current = script_hash(ep)
+    current_performance = performance_hash(_load_performance(folder, ep))
     if (ep.get("published_at") and ep.get("audio_url")
             and ep.get("approved_script_hash") == current
-            and ep.get("rendered_script_hash") == current):
+            and ep.get("rendered_script_hash") == current
+            and ep.get("approved_performance_hash") == current_performance
+            and ep.get("rendered_performance_hash") == current_performance):
         build_site()
         print("Already published this exact script; rebuilt the website without paid stages.")
         _print_run_report(folder)
@@ -323,9 +358,12 @@ def main(argv: list[str] | None = None) -> None:
             if args.approve:
                 ep = approve(folder, ep)
             current = script_hash(ep)
+            current_performance = performance_hash(_load_performance(folder, ep))
             if (ep.get("published_at") and ep.get("audio_url")
                 and ep.get("approved_script_hash") == current
-                and ep.get("rendered_script_hash") == current):
+                and ep.get("rendered_script_hash") == current
+                and ep.get("approved_performance_hash") == current_performance
+                and ep.get("rendered_performance_hash") == current_performance):
                 build_site()
                 print("Already published this exact script; rebuilding website without TTS or upload")
                 _print_run_report(folder)
