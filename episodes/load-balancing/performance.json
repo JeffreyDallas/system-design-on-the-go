@@ -1,0 +1,113 @@
+{
+  "format": "performance-v1",
+  "turns": [
+    {
+      "speaker": "A",
+      "pause_before_ms": 0,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "B",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "reflective"
+    },
+    {
+      "speaker": "A",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "B",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "A",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "B",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "A",
+      "pause_before_ms": 280,
+      "pause_after_ms": 360,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "B",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "A",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "B",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "affirming"
+    },
+    {
+      "speaker": "A",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "B",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "A",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "B",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "A",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "B",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "A",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    },
+    {
+      "speaker": "B",
+      "pause_before_ms": 280,
+      "pause_after_ms": 240,
+      "delivery": "conversational"
+    }
+  ]
+}

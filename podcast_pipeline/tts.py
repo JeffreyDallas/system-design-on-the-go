@@ -117,6 +117,87 @@ def _google_tts_segment(text: str, voice_id: str, output: Path) -> None:
     part.replace(output)
 
 
+_qwen_model = None
+_qwen_model_key = None
+
+
+def _load_qwen_model(model_name: str):
+    """Load Qwen3-TTS once per process, keeping it out of normal installs."""
+    global _qwen_model, _qwen_model_key
+    device = env_or("QWEN_TTS_DEVICE", "auto").lower()
+    cache_key = f"{model_name}:{device}"
+    if _qwen_model is not None and _qwen_model_key == cache_key:
+        return _qwen_model
+    try:
+        import torch
+        from qwen_tts import Qwen3TTSModel
+    except ImportError as exc:
+        raise RuntimeError(
+            "TTS_PROVIDER=qwen3 requires the optional Qwen environment; "
+            "install it with 'uv sync --extra qwen' or follow README.md"
+        ) from exc
+    if device == "auto":
+        if torch.cuda.is_available():
+            device = "cuda:0"
+        else:
+            # Qwen3-TTS can produce invalid sampling probabilities on MPS with
+            # some Torch versions; CPU is slower but reliable as the fallback.
+            device = "cpu"
+    dtype = torch.float32 if device == "cpu" else torch.float16
+    settings = {"device_map": device, "dtype": dtype}
+    if device.startswith("cuda") and env_or("QWEN_TTS_FLASH_ATTENTION", "false").lower() == "true":
+        settings["attn_implementation"] = "flash_attention_2"
+    try:
+        _qwen_model = Qwen3TTSModel.from_pretrained(model_name, **settings)
+    except Exception as exc:
+        raise RuntimeError(f"Unable to load Qwen3-TTS model {model_name}: {exc}") from None
+    _qwen_model_key = cache_key
+    return _qwen_model
+
+
+def _qwen3_tts_segment(text: str, voice_id: str, output: Path, instruction: str = "") -> None:
+    """Generate one MP3 segment with Qwen3-TTS CustomVoice."""
+    model_name = env_or("QWEN_TTS_MODEL", "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")
+    language = env_or("QWEN_TTS_LANGUAGE", "English")
+    model = _load_qwen_model(model_name)
+    try:
+        wavs, sample_rate = model.generate_custom_voice(
+            text=text,
+            language=language,
+            speaker=voice_id,
+            instruct=instruction or env_or("QWEN_TTS_INSTRUCT", "Natural conversational podcast delivery"),
+        )
+    except Exception as exc:
+        raise RuntimeError(f"Qwen3-TTS synthesis failed: {exc}") from None
+    if not wavs:
+        raise RuntimeError("Qwen3-TTS returned no audio")
+    waveform = wavs[0]
+    if hasattr(waveform, "detach"):
+        waveform = waveform.detach().cpu().numpy()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    wav_path = output.with_suffix(".wav")
+    wav_part = wav_path.with_suffix(".wav.part")
+    mp3_part = output.with_suffix(".part")
+    try:
+        import soundfile
+        soundfile.write(wav_part, waveform, sample_rate, format="WAV", subtype="PCM_16")
+        wav_part.replace(wav_path)
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(wav_path),
+             "-codec:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", str(mp3_part)],
+            check=True, capture_output=True, text=True, timeout=300,
+        )
+        if not mp3_part.exists() or mp3_part.stat().st_size < 1000:
+            raise RuntimeError("Qwen3-TTS produced an invalid MP3")
+        mp3_part.replace(output)
+    except ImportError as exc:
+        raise RuntimeError("Qwen3-TTS requires the soundfile package") from exc
+    finally:
+        wav_part.unlink(missing_ok=True)
+        wav_path.unlink(missing_ok=True)
+        mp3_part.unlink(missing_ok=True)
+
+
 def _provider_settings() -> tuple[str, str, str, object, str]:
     provider = env_or("TTS_PROVIDER", "elevenlabs").lower()
     if provider == "local":
@@ -127,10 +208,15 @@ def _provider_settings() -> tuple[str, str, str, object, str]:
         a = env_or("GOOGLE_VOICE_A", "en-US-Neural2-F")
         b = env_or("GOOGLE_VOICE_B", "en-US-Neural2-J")
         return provider, a, b, _google_tts_segment, env_or("GOOGLE_TTS_LANGUAGE_CODE", "en-US")
+    if provider == "qwen3":
+        a = env_or("QWEN_TTS_VOICE_A", "Aiden")
+        b = env_or("QWEN_TTS_VOICE_B", "Ryan")
+        model = env_or("QWEN_TTS_MODEL", "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")
+        return provider, a, b, _qwen3_tts_segment, model
     if provider == "elevenlabs":
         a, b = env("ELEVENLABS_VOICE_A"), env("ELEVENLABS_VOICE_B")
         return provider, a, b, _tts_segment, env_or("ELEVENLABS_MODEL", "eleven_multilingual_v2")
-    raise ValueError("TTS_PROVIDER must be 'elevenlabs', 'google', or 'local'")
+    raise ValueError("TTS_PROVIDER must be 'elevenlabs', 'google', 'qwen3', or 'local'")
 
 
 def _silence_segment(milliseconds: int, output: Path) -> None:
@@ -165,10 +251,21 @@ def render_audio(episode: dict, folder: Path, performance: dict | None = None) -
         voice = voice_map[turn["speaker"]]
         if len(turn["text"]) > 3500:
             raise ValueError(f"Turn {index} too long; split the script before rendering")
-        fingerprint = sha256(json.dumps([provider, model, voice, turn["text"]], ensure_ascii=False).encode())
+        instruction = ""
+        if provider == "qwen3":
+            instruction = env_or(
+                f"QWEN_TTS_INSTRUCT_{turn['speaker']}",
+                env_or("QWEN_TTS_INSTRUCT", "Natural conversational podcast delivery"),
+            )
+        fingerprint = sha256(json.dumps(
+            [provider, model, voice, instruction, turn["text"]], ensure_ascii=False,
+        ).encode())
         path = cache / f"{fingerprint}.mp3"
         if not path.exists() or path.stat().st_size < 1000:
-            synth(turn["text"], voice, path)
+            if provider == "qwen3":
+                synth(turn["text"], voice, path, instruction)
+            else:
+                synth(turn["text"], voice, path)
             synthesized_characters += len(turn["text"])
         pause_before = cue["pause_before_ms"]
         if pause_before:

@@ -88,10 +88,12 @@
   ],
   "approved_script_hash": "bd8d6d1fd20701e66e2183ee05a99d836275429f64a6c4838efe2a050411d91d",
   "rendered_script_hash": "bd8d6d1fd20701e66e2183ee05a99d836275429f64a6c4838efe2a050411d91d",
-  "audio_url": "https://pub-47b19fee7291446c9f2c625d7fd110b4.r2.dev/episodes/load-balancing/a0f2fcede0520d9bc1ea.mp3",
-  "audio_sha256": "a0f2fcede0520d9bc1ea2ec055061e95feddc3157fb3461306df1bbced6a0a38",
-  "duration_seconds": 428.38,
-  "audio_bytes": 6855212,
-  "storage_key": "episodes/load-balancing/a0f2fcede0520d9bc1ea.mp3",
-  "published_at": "2026-11-20T20:30:48+00:00"
+  "audio_url": "https://pub-47b19fee7291446c9f2c625d7fd110b4.r2.dev/episodes/load-balancing/11460af40073c420bdea.mp3",
+  "audio_sha256": "11460af40073c420bdeacced9ce516d45dd5bafc52482d271531496ed0f13872",
+  "duration_seconds": 492.48,
+  "audio_bytes": 7881260,
+  "storage_key": "episodes/load-balancing/11460af40073c420bdea.mp3",
+  "published_at": "2026-11-20T20:30:48+00:00",
+  "approved_performance_hash": "76845634964d1c323ffae66484abbed9a125fa8dbcc22b4fd27904834f2a6c51",
+  "rendered_performance_hash": "76845634964d1c323ffae66484abbed9a125fa8dbcc22b4fd27904834f2a6c51"
 }

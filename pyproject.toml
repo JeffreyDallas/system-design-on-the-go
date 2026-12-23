@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+qwen = ["qwen-tts>=0.0.5"]
 
 [project.scripts]
 sd-podcast = "podcast_pipeline.cli:main"

@@ -84,6 +84,17 @@ def test_google_provider_uses_two_configured_voices(monkeypatch):
     assert synth is tts._google_tts_segment
 
 
+def test_qwen_provider_uses_two_configured_voices(monkeypatch):
+    monkeypatch.setenv("TTS_PROVIDER", "qwen3")
+    monkeypatch.setenv("QWEN_TTS_VOICE_A", "Aiden")
+    monkeypatch.setenv("QWEN_TTS_VOICE_B", "Ryan")
+    monkeypatch.setenv("QWEN_TTS_MODEL", "Qwen/test-model")
+    provider, voice_a, voice_b, synth, model = tts._provider_settings()
+    assert provider == "qwen3"
+    assert (voice_a, voice_b, model) == ("Aiden", "Ryan", "Qwen/test-model")
+    assert synth is tts._qwen3_tts_segment
+
+
 def test_google_tts_decodes_mp3_response(monkeypatch, tmp_path):
     class Response:
         def raise_for_status(self):

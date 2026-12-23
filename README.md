@@ -137,6 +137,9 @@ Each generation/render/upload/publish step writes a local, git-ignored `episodes
 - **Audio:** ElevenLabs Text-to-Speech REST API, distinct `ELEVENLABS_VOICE_A` and `ELEVENLABS_VOICE_B`, default `eleven_multilingual_v2` for stable, long-form voice consistency. Select voices from the official library and specify voice IDs in `.env`.
 - **Free local audio testing:** Set `TTS_PROVIDER=local` on macOS to use built-in `say` voices (`LOCAL_VOICE_A` and `LOCAL_VOICE_B`) and ffmpeg, with no ElevenLabs API calls. This is useful for validating the pipeline; use ElevenLabs for production voice quality.
 - **Google Cloud audio:** Set `TTS_PROVIDER=google`, provide `GOOGLE_CLOUD_AUDIO_API_KEY`, and configure distinct `GOOGLE_VOICE_A` and `GOOGLE_VOICE_B` voice names. The pipeline synthesizes each turn with the selected speaker voice and joins the resulting MP3 segments.
+- **Self-hosted Qwen3-TTS:** Install the optional dependency with `uv sync --extra qwen`, set `TTS_PROVIDER=qwen3`, and configure `QWEN_TTS_MODEL`, `QWEN_TTS_VOICE_A`, and `QWEN_TTS_VOICE_B`. The default 0.6B CustomVoice model uses Qwen's built-in English `Aiden` and `Ryan` speakers. Qwen is loaded lazily and each segment is cached, so normal installs do not download model weights. Qwen's README recommends a fresh Python 3.12 environment; GPU acceleration is strongly preferred for practical render times.
+
+  Qwen3-TTS is useful for local development and self-hosting, but it is not free infrastructure: model downloads, memory, electricity, or rented GPU time still have costs. The project sends the clean transcript plus delivery instructions to the provider; `[pause]`, SSML, and provider markup are never stored in the transcript.
 
 Google Cloud setup example:
 
